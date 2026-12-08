@@ -8,13 +8,16 @@ import org.luckypray.dexkit.query.FindMethod;
 import org.luckypray.dexkit.query.matchers.MethodMatcher;
 import org.luckypray.dexkit.result.MethodData;
 
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -22,9 +25,24 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
-/** Logs only; deletes nothing. X.* names are specific to WhatsApp 2.26.47.82. */
+/**
+ * Deletes for everyone your own text messages ending in #d, some seconds after the blue tick,
+ * by calling WhatsApp's own methods. X.* names are valid only for the version below.
+ */
 public class Hook implements IXposedHookLoadPackage {
+    private static final String VERSION = "2.26.47.82";
     private static final String TRIGGER = "#d";
+    private static final long DELAY_SECONDS = 10;
+    private static final int READ = 13;
+    private static final int TYPE_TEXT = 0;
+
+    private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
+    private final Set<String> handled = ConcurrentHashMap.newKeySet();
+    private volatile Object sender;   // X.13d
+    private volatile Object builder;  // X.EFC
+    private Class<?> messageClass;    // X.17U
+    private Method build;             // X.EFC.A01(message, time)
+    private Method queue;             // X.13d.A04
 
     private static void log(String s) { XposedBridge.log("WADelete: " + s); }
 
@@ -38,45 +56,61 @@ public class Hook implements IXposedHookLoadPackage {
             protected void afterHookedMethod(MethodHookParam p) {
                 if (done) return;
                 done = true;
-                ClassLoader cl = ((Context) p.args[0]).getClassLoader();
-                try { hookReceipt(cl, lp.appInfo.sourceDir); }
-                catch (Throwable t) { log("receipt hook failed: " + t); }
-                for (String name : new String[]{"X.EFC", "X.EqV", "X.FnX", "X.1YM"}) signatures(cl, name, null);
-                signatures(cl, "X.13d", "A04");
-                try { traceBuilder(cl); }
-                catch (Throwable t) { log("builder hook failed: " + t); }
+                Context context = (Context) p.args[0];
+                try {
+                    String version = context.getPackageManager()
+                            .getPackageInfo(context.getPackageName(), 0).versionName;
+                    if (!VERSION.equals(version)) {
+                        log("OFF: made for " + VERSION + ", found " + version);
+                        return;
+                    }
+                    prepare(context.getClassLoader());
+                    hookReceipt(context.getClassLoader(), lp.appInfo.sourceDir);
+                } catch (Throwable t) {
+                    log("OFF: setup failed: " + t);
+                }
             }
         });
     }
 
-    private void signatures(ClassLoader cl, String name, String only) {
-        try {
-            Class<?> c = XposedHelpers.findClass(name, cl);
-            StringBuilder b = new StringBuilder("SIG ").append(name)
-                    .append(" extends ").append(c.getSuperclass().getName());
-            for (Field f : c.getDeclaredFields()) b.append("\n  field ").append(f.toString());
-            if (only == null)
-                for (Constructor<?> k : c.getDeclaredConstructors()) b.append("\n  new ").append(k.toString());
-            for (Method m : c.getDeclaredMethods())
-                if (only == null || m.getName().equals(only)) b.append("\n  fun ").append(m.toString());
-            log(b.length() > 3000 ? b.substring(0, 3000) : b.toString());
-        } catch (Throwable t) { log("SIG " + name + " failed: " + t); }
-    }
+    private void prepare(ClassLoader cl) throws Exception {
+        messageClass = XposedHelpers.findClass("X.17U", cl);
+        Class<?> revoke = XposedHelpers.findClass("X.FnX", cl);
+        Class<?> senderClass = XposedHelpers.findClass("X.13d", cl);
+        Class<?> builderClass = XposedHelpers.findClass("X.EFC", cl);
+        build = builderClass.getDeclaredMethod("A01", messageClass, long.class);
+        build.setAccessible(true);
 
-    private void traceBuilder(ClassLoader cl) {
-        XposedBridge.hookAllMethods(XposedHelpers.findClass("X.EFC", cl), "A01", new XC_MethodHook() {
+        for (Method m : senderClass.getDeclaredMethods()) {
+            if (!m.getName().equals("A04")) continue;
+            Class<?>[] types = m.getParameterTypes();
+            boolean isStatic = java.lang.reflect.Modifier.isStatic(m.getModifiers());
+            int wanted = isStatic ? 2 : 1;
+            if (types.length == wanted && types[wanted - 1].isAssignableFrom(revoke)) queue = m;
+        }
+        if (queue == null) throw new NoSuchMethodException("X.13d.A04");
+        queue.setAccessible(true);
+        log("queue method: " + queue);
+
+        // Remember the instances WhatsApp itself creates.
+        XposedBridge.hookAllConstructors(senderClass, new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam p) { sender = p.thisObject; }
+        });
+        XposedBridge.hookAllConstructors(builderClass, new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam p) { builder = p.thisObject; }
+        });
+        // Fallback if the sender was created before the hook above.
+        XC_MethodHook fromArgs = new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam p) {
-                StringBuilder b = new StringBuilder("EFC ").append(p.method);
-                if (p.thisObject != null) b.append("\n  this ").append(describe(p.thisObject));
-                for (Object a : p.args) {
-                    b.append("\n  arg ").append(describe(a));
-                    if (a instanceof Collection)
-                        for (Object item : (Collection<?>) a) b.append("\n    item ").append(item == null ? "null" : item.getClass().getName());
-                }
-                log(b.toString());
+                if (p.args.length > 0 && senderClass.isInstance(p.args[0])) sender = p.args[0];
+                else if (senderClass.isInstance(p.thisObject)) sender = p.thisObject;
             }
-        });
+        };
+        XposedBridge.hookAllMethods(senderClass, "A00", fromArgs);
+        XposedBridge.hookAllMethods(senderClass, "A01", fromArgs);
     }
 
     private void hookReceipt(ClassLoader cl, String apk) throws Exception {
@@ -84,7 +118,7 @@ public class Hook implements IXposedHookLoadPackage {
         try (DexKitBridge bridge = DexKitBridge.create(apk)) {
             List<MethodData> found = bridge.findMethod(FindMethod.create().matcher(
                     MethodMatcher.create().addUsingString("INSERT_RECEIPT_USER").paramCount(1)));
-            if (found.size() != 1) { log("receipt method matches: " + found.size()); return; }
+            if (found.size() != 1) { log("OFF: receipt method matches: " + found.size()); return; }
             XposedBridge.hookMethod(found.get(0).getMethodInstance(cl), new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam p) {
@@ -94,47 +128,53 @@ public class Hook implements IXposedHookLoadPackage {
                     for (Object item : items) inspect(item);
                 }
             });
-            log("receipt hook ready");
+            log("READY");
         }
     }
 
-    /** Receipt item: A00 = status (13 = read), A04 = the message itself. */
+    private Object field(Object message, String name) throws Exception {
+        Field f = messageClass.getDeclaredField(name);
+        f.setAccessible(true);
+        return f.get(message);
+    }
+
+    /** Receipt item: A00 = status, A04 = the message itself. */
     private void inspect(Object item) {
         try {
-            if (XposedHelpers.getIntField(item, "A00") != 13) return;
+            if (XposedHelpers.getIntField(item, "A00") != READ) return;
             Object message = XposedHelpers.getObjectField(item, "A04");
-            for (Class<?> c = message.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
-                for (Field f : c.getDeclaredFields()) {
-                    if (Modifier.isStatic(f.getModifiers())) continue;
-                    f.setAccessible(true);
-                    Object v = f.get(message);
-                    if (v instanceof String && ((String) v).trim().endsWith(TRIGGER)) {
-                        log("BLUE TICK " + message.getClass().getName() + " text field " + c.getName() + "." + f.getName());
-                        return;
-                    }
-                }
-            }
-        } catch (Throwable t) { log("inspect: " + t); }
+            if (!messageClass.isInstance(message)) return;
+            if ((Integer) field(message, "A0i") != TYPE_TEXT) return;
+            Object text = field(message, "A0R");
+            if (!(text instanceof String) || !((String) text).trim().endsWith(TRIGGER)) return;
+
+            Object key = field(message, "A0j");
+            if (!XposedHelpers.getBooleanField(key, "A02")) return;  // only your own
+            String chat = String.valueOf(XposedHelpers.getObjectField(key, "A00"));
+            if (chat.endsWith("@g.us") || chat.endsWith("@broadcast") || chat.endsWith("@newsletter")) return;
+            String id = (String) XposedHelpers.getObjectField(key, "A01");
+            if (!handled.add(id)) return;
+
+            log("BLUE TICK, deleting in " + DELAY_SECONDS + "s");
+            worker.schedule(() -> delete(message), DELAY_SECONDS, TimeUnit.SECONDS);
+        } catch (Throwable t) {
+            log("inspect: " + t);
+        }
     }
 
-    /** Class names and numbers only: no message text or phone numbers. */
-    private static String describe(Object o) {
-        if (o == null) return "null";
-        if (o instanceof Number || o instanceof Boolean) return o.toString();
-        StringBuilder b = new StringBuilder(o.getClass().getName()).append(" {");
-        for (Class<?> c = o.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
-            for (Field f : c.getDeclaredFields()) {
-                if (Modifier.isStatic(f.getModifiers())) continue;
-                try {
-                    f.setAccessible(true);
-                    Object v = f.get(o);
-                    String shown = v == null ? "null"
-                            : f.getType().isPrimitive() ? v.toString() : v.getClass().getName();
-                    b.append(f.getName()).append('=').append(shown).append(' ');
-                } catch (Throwable ignored) { }
-                if (b.length() > 600) return b.append("...}").toString();
-            }
+    /** Same two steps as a manual "Delete for everyone". */
+    private void delete(Object message) {
+        try {
+            if (sender == null) { log("FAILED: sender not captured"); return; }
+            if (builder == null) builder = XposedHelpers.newInstance(build.getDeclaringClass());
+            Object revoke = build.invoke(builder, message, System.currentTimeMillis());
+            if (revoke == null) { log("FAILED: nothing built"); return; }
+            if (java.lang.reflect.Modifier.isStatic(queue.getModifiers())) queue.invoke(null, sender, revoke);
+            else queue.invoke(sender, revoke);
+            log("DELETE QUEUED");
+        } catch (Throwable t) {
+            Throwable cause = t.getCause() != null ? t.getCause() : t;
+            log("FAILED: " + android.util.Log.getStackTraceString(cause));
         }
-        return b.append('}').toString();
     }
 }

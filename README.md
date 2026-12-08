@@ -1,3 +1,3 @@
-# revoke-probe
+# WA Delete Hook
 
-LSPosed test build. Logs the blue tick on messages ending in #d and traces a manual delete for everyone. Deletes nothing. Check LSPosed logs for "WADelete".
+LSPosed module for WhatsApp 2.26.47.82 only. A text message you send in a one-to-one chat that ends in `#d` is deleted for everyone 10 seconds after the blue tick. Logs are tagged `WADelete`. Not yet verified on a device. Modifying WhatsApp can get a number banned.

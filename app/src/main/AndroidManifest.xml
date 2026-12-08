@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application android:label="Revoke Probe">
+    <application android:label="WA Delete Hook">
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data android:name="xposedminversion" android:value="93" />
-        <meta-data android:name="xposeddescription" android:value="Stage 1: detect blue tick on #d messages and trace manual delete" />
+        <meta-data android:name="xposeddescription" android:value="Delete for everyone after blue tick, for messages ending in #d (WhatsApp 2.26.47.82)" />
     </application>
 </manifest>
