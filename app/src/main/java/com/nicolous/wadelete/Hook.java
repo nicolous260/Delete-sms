@@ -2,6 +2,9 @@ package com.nicolous.wadelete;
 
 import android.app.Application;
 import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+import android.widget.Toast;
 
 import org.luckypray.dexkit.DexKitBridge;
 import org.luckypray.dexkit.query.FindMethod;
@@ -18,9 +21,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XSharedPreferences;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
@@ -31,8 +37,10 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  */
 public class Hook implements IXposedHookLoadPackage {
     private static final String VERSION = "2.26.47.82";
-    private static final String TRIGGER = "#d";
-    private static final long DELAY_SECONDS = 10;
+    private static final long MAX_DELAY_SECONDS = 3600;
+    private static final int ATTEMPTS = 3;
+    private final XSharedPreferences prefs = new XSharedPreferences("com.nicolous.wadelete", "settings");
+    private volatile Context app;
     private static final int READ = 13;
     private static final int TYPE_TEXT = 0;
 
@@ -57,6 +65,7 @@ public class Hook implements IXposedHookLoadPackage {
                 if (done) return;
                 done = true;
                 Context context = (Context) p.args[0];
+                app = context;
                 try {
                     String version = context.getPackageManager()
                             .getPackageInfo(context.getPackageName(), 0).versionName;
@@ -146,7 +155,11 @@ public class Hook implements IXposedHookLoadPackage {
             if (!messageClass.isInstance(message)) return;
             if ((Integer) field(message, "A0i") != TYPE_TEXT) return;
             Object text = field(message, "A0R");
-            if (!(text instanceof String) || !((String) text).trim().endsWith(TRIGGER)) return;
+            if (!(text instanceof String)) return;
+            prefs.reload();
+            if (!prefs.getBoolean("enabled", true)) return;
+            long delay = delayFor((String) text);
+            if (delay < 0) return;
 
             Object key = field(message, "A0j");
             if (!XposedHelpers.getBooleanField(key, "A02")) return;  // only your own
@@ -155,26 +168,52 @@ public class Hook implements IXposedHookLoadPackage {
             String id = (String) XposedHelpers.getObjectField(key, "A01");
             if (!handled.add(id)) return;
 
-            log("BLUE TICK, deleting in " + DELAY_SECONDS + "s");
-            worker.schedule(() -> delete(message), DELAY_SECONDS, TimeUnit.SECONDS);
+            log("BLUE TICK, deleting in " + delay + "s");
+            worker.schedule(() -> delete(message, 1), delay, TimeUnit.SECONDS);
         } catch (Throwable t) {
             log("inspect: " + t);
         }
     }
 
+    /** Seconds to wait for "#d", "#d30", "#d5m" or "#d1h" at the end; -1 if there is no trigger. */
+    private long delayFor(String text) {
+        String trigger = prefs.getString("trigger", "#d").trim();
+        if (trigger.isEmpty()) return -1;  // never match every message
+        Matcher m = Pattern.compile(Pattern.quote(trigger) + "(?:(\\d{1,4})([smh])?)?\\s*$").matcher(text);
+        if (!m.find()) return -1;
+        if (m.group(1) == null) return Math.max(0, Math.min(prefs.getInt("delay", 10), MAX_DELAY_SECONDS));
+        long value = Long.parseLong(m.group(1));
+        if ("m".equals(m.group(2))) value *= 60;
+        if ("h".equals(m.group(2))) value *= 3600;
+        return Math.min(value, MAX_DELAY_SECONDS);
+    }
+
+    private void retry(Object message, int attempt, String why) {
+        log("FAILED (try " + attempt + "): " + why);
+        if (attempt < ATTEMPTS) worker.schedule(() -> delete(message, attempt + 1), 5, TimeUnit.SECONDS);
+        else toast("Auto-delete failed. Delete the message by hand.");
+    }
+
+    private void toast(String text) {
+        new Handler(Looper.getMainLooper()).post(() -> Toast.makeText(app, text, Toast.LENGTH_SHORT).show());
+    }
+
     /** Same two steps as a manual "Delete for everyone". */
-    private void delete(Object message) {
+    private void delete(Object message, int attempt) {
         try {
-            if (sender == null) { log("FAILED: sender not captured"); return; }
+            prefs.reload();
+            if (!prefs.getBoolean("enabled", true)) return;  // switched off while waiting
+            if (sender == null) { retry(message, attempt, "sender not captured"); return; }
             if (builder == null) builder = XposedHelpers.newInstance(build.getDeclaringClass());
             Object revoke = build.invoke(builder, message, System.currentTimeMillis());
-            if (revoke == null) { log("FAILED: nothing built"); return; }
+            if (revoke == null) { retry(message, attempt, "nothing built"); return; }
             if (java.lang.reflect.Modifier.isStatic(queue.getModifiers())) queue.invoke(null, sender, revoke);
             else queue.invoke(sender, revoke);
             log("DELETE QUEUED");
+            if (prefs.getBoolean("toast", true)) toast("Delete for everyone sent");
         } catch (Throwable t) {
             Throwable cause = t.getCause() != null ? t.getCause() : t;
-            log("FAILED: " + android.util.Log.getStackTraceString(cause));
+            retry(message, attempt, android.util.Log.getStackTraceString(cause));
         }
     }
 }
