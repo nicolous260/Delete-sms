@@ -35,6 +35,8 @@ public class Hook implements IXposedHookLoadPackage {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Set<Long> seen = ConcurrentHashMap.newKeySet();
     private Context app;
+    private final java.util.concurrent.atomic.AtomicInteger built =
+            new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.atomic.AtomicInteger samples =
             new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.Map<Runnable, Throwable> posted =
@@ -158,7 +160,40 @@ public class Hook implements IXposedHookLoadPackage {
                 });
             } catch (Throwable t) { log("skip " + m[0] + ": " + t); }
         }
+        // Who builds the revoke message, and who queues it.
+        XposedBridge.hookAllConstructors(XposedHelpers.findClass("X.FnX", cl), new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam p) {
+                if (built.incrementAndGet() > 15) return;
+                StringBuilder b = new StringBuilder("NEW REVOKE ").append(p.method);
+                for (Object a : p.args) b.append("\n  arg ").append(describe(a));
+                log(b.append('\n').append(path()).toString());
+            }
+        });
+        XposedBridge.hookAllConstructors(XposedHelpers.findClass("X.Hg9", cl), new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam p) {
+                boolean revoke = false;
+                for (Object a : p.args)
+                    if (a != null && a.getClass().getName().equals("X.FnX")) revoke = true;
+                if (!revoke) return;
+                StringBuilder b = new StringBuilder("QUEUE REVOKE ").append(p.method);
+                for (Object a : p.args) b.append("\n  arg ").append(a == null ? "null" : a.getClass().getName());
+                log(b.append('\n').append(path()).toString());
+            }
+        });
         log("deep trace ready");
+    }
+
+    /** WhatsApp's own frames, without the hook framework noise. */
+    private static String path() {
+        StringBuilder b = new StringBuilder();
+        for (StackTraceElement e : new Throwable().getStackTrace()) {
+            String c = e.getClassName();
+            if (c.startsWith("X.") || c.startsWith("com.whatsapp"))
+                b.append("  at ").append(c).append('.').append(e.getMethodName()).append('\n');
+        }
+        return b.toString();
     }
 
     /** Class names and numbers only: no message text or phone numbers. */
