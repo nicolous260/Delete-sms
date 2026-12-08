@@ -1,16 +1,21 @@
 plugins { id 'com.android.application' }
 android {
-    namespace 'com.nicolous.deletesms'
+    namespace 'com.nicolous.wadelete'
     compileSdk 34
     defaultConfig {
-        applicationId 'com.nicolous.deletesms'
-        minSdk 26
+        applicationId 'com.nicolous.wadelete'
+        minSdk 28
         targetSdk 34
         versionCode 1
-        versionName '1.0'
+        versionName '0.1'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+}
+dependencies {
+    compileOnly 'de.robv.android.xposed:api:82'
+    implementation 'org.luckypray:dexkit:2.0.7'
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.24'
 }
