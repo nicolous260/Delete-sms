@@ -6,11 +6,14 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
-import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.EditText;
@@ -21,20 +24,23 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 public class SettingsActivity extends Activity {
-    private static final int BG = 0xFF0B0D10;
-    private static final int CARD = 0xFF15181E;
-    private static final int FIELD = 0xFF1E222B;
-    private static final int TEXT = 0xFFF2F4F7;
-    private static final int MUTED = 0xFF8B93A1;
-    private static final int ACCENT = 0xFF3DDC97;
-    private static final int WARN = 0xFFFFB454;
+    private static final int BG = 0xFF101112;
+    private static final int CARD = 0xFF191A1C;
+    private static final int FIELD = 0xFF222326;
+    private static final int SELECTED = 0xFF2E3033;
+    private static final int LINE = 0x14ECEDEE;
+    private static final int TEXT = 0xFFECEDEE;
+    private static final int SECONDARY = 0xFFB4B7BC;
+    private static final int MUTED = 0xFF868A91;
+    private static final int TICK = 0xFF53BDEB;
+    private static final int WARN = 0xFFD9A45B;
     private static final int[] PRESETS = {10, 30, 300, 3600};
     private static final String[] PRESET_NAMES = {"10s", "30s", "5m", "1h"};
 
     private SharedPreferences prefs;
     private Switch enabled, toast;
     private EditText trigger, delay;
-    private TextView status, pending, total;
+    private TextView status, pending, total, delayLabel;
     private final TextView[] chips = new TextView[PRESETS.length];
 
     @Override
@@ -48,36 +54,46 @@ public class SettingsActivity extends Activity {
         scroll.setBackgroundColor(BG);
         scroll.setFitsSystemWindows(true);
         LinearLayout root = column();
-        root.setPadding(dp(20), dp(28), dp(20), dp(28));
+        root.setPadding(dp(24), dp(32), dp(24), dp(32));
         scroll.addView(root);
 
-        root.addView(text("WA Delete", 30, TEXT, true));
+        root.addView(text("WA Delete", 28, TEXT, true));
         root.addView(text("Delete for everyone after the blue tick", 14, MUTED, false));
 
         LinearLayout overview = card(root);
-        status = text("Checking WhatsApp...", 15, MUTED, true);
+        status = text("Checking WhatsApp", 16, SECONDARY, true);
+        status.setCompoundDrawablePadding(dp(8));
+        status.setGravity(Gravity.CENTER_VERTICAL);
+        tick(MUTED);
         overview.addView(status);
         LinearLayout stats = new LinearLayout(this);
-        stats.setPadding(0, dp(14), 0, 0);
+        stats.setPadding(0, dp(16), 0, 0);
         pending = stat(stats, "Pending");
         total = stat(stats, "Deleted");
         overview.addView(stats);
 
         LinearLayout main = card(root);
         enabled = toggle(main, "Auto-delete", prefs.getBoolean("enabled", true));
-        toast = toggle(main, "Notice after deleting", prefs.getBoolean("toast", true));
+        toast = toggle(main, "Notify after delete", prefs.getBoolean("toast", true));
 
         LinearLayout rules = card(root);
-        rules.addView(text("Trigger", 13, MUTED, false));
+        rules.addView(text("Trigger", 14, MUTED, false));
         trigger = input(rules, prefs.getString("trigger", "#d"), InputType.TYPE_CLASS_TEXT);
-        rules.addView(text("Wait after blue tick, in seconds", 13, MUTED, false));
+        delayLabel = text("", 14, MUTED, false);
+        rules.addView(delayLabel);
         delay = input(rules, String.valueOf(prefs.getInt("delay", 10)), InputType.TYPE_CLASS_NUMBER);
+        delay.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence c, int a, int b, int d) { }
+            @Override public void onTextChanged(CharSequence c, int a, int b, int d) { }
+            @Override public void afterTextChanged(Editable e) { describeDelay(); }
+        });
         LinearLayout row = new LinearLayout(this);
         for (int i = 0; i < PRESETS.length; i++) {
             final int seconds = PRESETS[i];
             TextView chip = text(PRESET_NAMES[i], 14, TEXT, true);
             chip.setGravity(Gravity.CENTER);
-            chip.setPadding(0, dp(10), 0, dp(10));
+            chip.setPadding(0, dp(12), 0, dp(12));
+            chip.setFocusable(true);
             chip.setOnClickListener(v -> {
                 delay.setText(String.valueOf(seconds));
                 mark(seconds);
@@ -88,14 +104,15 @@ public class SettingsActivity extends Activity {
             chips[i] = chip;
         }
         rules.addView(row);
-        mark(prefs.getInt("delay", 10));
+        describeDelay();
 
-        root.addView(button("Save and apply", ACCENT, BG, v -> save()));
-        root.addView(button("Cancel pending deletes", CARD, WARN, v -> send(new Intent().putExtra("cancel", true), "Pending deletes cancelled")));
+        root.addView(button("Save", TEXT, BG, v -> save()));
+        root.addView(button("Cancel pending", CARD, WARN,
+                v -> send(new Intent().putExtra("cancel", true), "Pending deletes cancelled")));
 
         LinearLayout help = card(root);
-        help.addView(text("Per message", 15, TEXT, true));
-        help.addView(text("#d  default wait\n#d30  30 seconds\n#d5m  5 minutes\n#d1h  1 hour (up to 24h)", 14, MUTED, false));
+        help.addView(text("Per message", 16, TEXT, true));
+        help.addView(text("#d  default wait\n#d30  30 seconds\n#d5m  5 minutes\n#d1h  1 hour, up to 24 hours", 14, MUTED, false));
 
         setContentView(scroll);
     }
@@ -126,7 +143,7 @@ public class SettingsActivity extends Activity {
                 .putExtra("enabled", enabled.isChecked())
                 .putExtra("trigger", word)
                 .putExtra("delay", seconds)
-                .putExtra("toast", toast.isChecked()), "Applied in WhatsApp");
+                .putExtra("toast", toast.isChecked()), "Saved");
     }
 
     /** Sends to the hook inside WhatsApp and shows what it answers. */
@@ -138,16 +155,18 @@ public class SettingsActivity extends Activity {
             public void onReceive(Context context, Intent i) {
                 Bundle reply = getResultExtras(false);
                 if (getResultCode() != 1 || reply == null) {
-                    status.setText("Not connected. Open WhatsApp, then return here.");
+                    status.setText("Open WhatsApp, then return");
                     status.setTextColor(WARN);
+                    tick(MUTED);
                     pending.setText("-");
                     total.setText("-");
-                    if (done != null) Toast.makeText(context, "Not applied", Toast.LENGTH_SHORT).show();
+                    if (done != null) Toast.makeText(context, "Not applied, open WhatsApp", Toast.LENGTH_SHORT).show();
                     return;
                 }
-                status.setText(reply.getBoolean("restore")
-                        ? "Connected to WhatsApp" : "Connected. Restart recovery unavailable.");
-                status.setTextColor(reply.getBoolean("restore") ? ACCENT : WARN);
+                boolean restore = reply.getBoolean("restore");
+                status.setText(restore ? "Connected" : "Connected, restart recovery off");
+                status.setTextColor(restore ? TEXT : WARN);
+                tick(TICK);
                 pending.setText(String.valueOf(reply.getInt("pending")));
                 total.setText(String.valueOf(reply.getInt("total")));
                 if (done != null) Toast.makeText(context, done, Toast.LENGTH_SHORT).show();
@@ -158,9 +177,37 @@ public class SettingsActivity extends Activity {
     private void mark(int seconds) {
         for (int i = 0; i < chips.length; i++) {
             boolean on = PRESETS[i] == seconds;
-            chips[i].setBackground(shape(on ? ACCENT : FIELD, 12));
-            chips[i].setTextColor(on ? BG : TEXT);
+            GradientDrawable fill = shape(on ? SELECTED : FIELD, 8);
+            if (on) fill.setStroke(dp(1), MUTED);
+            chips[i].setBackground(pressable(fill));
+            chips[i].setTextColor(on ? TEXT : SECONDARY);
+            chips[i].setSelected(on);
         }
+    }
+
+    /** Double tick beside the status: blue once WhatsApp answers. */
+    private void tick(int color) {
+        Drawable ticks = getDrawable(R.drawable.ticks).mutate();
+        ticks.setTint(color);
+        status.setCompoundDrawablesRelativeWithIntrinsicBounds(ticks, null, null, null);
+    }
+
+    private void describeDelay() {
+        String label = "Wait after blue tick, in seconds";
+        try {
+            int s = Math.min(86400, Integer.parseInt(delay.getText().toString().trim()));
+            String readable = s >= 3600 ? s / 3600 + "h " + (s % 3600) / 60 + "m"
+                    : s >= 60 ? s / 60 + "m " + s % 60 + "s" : s + "s";
+            label += " (" + readable.replace(" 0m", "").replace(" 0s", "") + ")";
+            if (chips[PRESETS.length - 1] != null) mark(s);
+        } catch (NumberFormatException ignored) {
+            // Empty while typing.
+        }
+        delayLabel.setText(label);
+    }
+
+    private RippleDrawable pressable(GradientDrawable fill) {
+        return new RippleDrawable(ColorStateList.valueOf(0x33868A91), fill, null);
     }
 
     private int dp(int value) {
@@ -182,8 +229,10 @@ public class SettingsActivity extends Activity {
 
     private LinearLayout card(LinearLayout parent) {
         LinearLayout card = column();
-        card.setBackground(shape(CARD, 20));
-        card.setPadding(dp(18), dp(18), dp(18), dp(18));
+        GradientDrawable fill = shape(CARD, 16);
+        fill.setStroke(dp(1), LINE);
+        card.setBackground(fill);
+        card.setPadding(dp(20), dp(20), dp(20), dp(20));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.topMargin = dp(16);
         parent.addView(card, lp);
@@ -203,8 +252,9 @@ public class SettingsActivity extends Activity {
     private TextView stat(LinearLayout row, String name) {
         LinearLayout box = column();
         TextView number = text("-", 28, TEXT, true);
+        number.setFontFeatureSettings("tnum");
         box.addView(number);
-        box.addView(text(name, 13, MUTED, false));
+        box.addView(text(name, 14, MUTED, false));
         row.addView(box, new LinearLayout.LayoutParams(0, -2, 1));
         return number;
     }
@@ -217,8 +267,8 @@ public class SettingsActivity extends Activity {
         s.setChecked(on);
         s.setPadding(0, dp(8), 0, dp(8));
         int[][] states = {{android.R.attr.state_checked}, {}};
-        s.setThumbTintList(new ColorStateList(states, new int[]{ACCENT, MUTED}));
-        s.setTrackTintList(new ColorStateList(states, new int[]{ACCENT, Color.DKGRAY}));
+        s.setThumbTintList(new ColorStateList(states, new int[]{TEXT, MUTED}));
+        s.setTrackTintList(new ColorStateList(states, new int[]{SECONDARY, SELECTED}));
         parent.addView(s, new LinearLayout.LayoutParams(-1, -2));
         return s;
     }
@@ -228,10 +278,10 @@ public class SettingsActivity extends Activity {
         e.setInputType(type);
         e.setText(value);
         e.setTextColor(TEXT);
-        e.setBackground(shape(FIELD, 12));
-        e.setPadding(dp(14), dp(12), dp(14), dp(12));
+        e.setBackground(shape(FIELD, 8));
+        e.setPadding(dp(12), dp(12), dp(12), dp(12));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.setMargins(0, dp(8), 0, dp(14));
+        lp.setMargins(0, dp(8), 0, dp(16));
         parent.addView(e, lp);
         return e;
     }
@@ -239,11 +289,12 @@ public class SettingsActivity extends Activity {
     private TextView button(String name, int fill, int color, View.OnClickListener click) {
         TextView b = text(name, 16, color, true);
         b.setGravity(Gravity.CENTER);
-        b.setBackground(shape(fill, 16));
+        b.setBackground(pressable(shape(fill, 8)));
+        b.setFocusable(true);
         b.setPadding(0, dp(16), 0, dp(16));
         b.setOnClickListener(click);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.topMargin = dp(14);
+        lp.topMargin = dp(12);
         b.setLayoutParams(lp);
         return b;
     }
