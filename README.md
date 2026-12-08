@@ -2,6 +2,7 @@
 
 LSPosed module for WhatsApp 2.26.47.82 only. Text messages you send in one-to-one chats that end in the trigger are deleted for everyone after the blue tick.
 
-- `#d` default wait, `#d30` 30 seconds, `#d5m` 5 minutes, `#d1h` 1 hour (maximum).
-- Pending deletes are lost if WhatsApp is closed before the wait ends.
+- `#d` default wait, `#d30`, `#d5m`, `#d1h` (up to 24h).
+- Pending deletes are saved and resume when WhatsApp starts again.
+- Open WhatsApp before applying settings.
 - Modifying WhatsApp can get a number banned.

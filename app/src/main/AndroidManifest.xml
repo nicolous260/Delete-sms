@@ -1,10 +1,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application android:theme="@android:style/Theme.Material.NoActionBar" android:label="WA Delete Hook">
+    <permission android:name="com.nicolous.wadelete.permission.CONFIG"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.nicolous.wadelete.permission.CONFIG" />
+    <queries><package android:name="com.whatsapp" /></queries>
+    <application android:icon="@drawable/icon" android:theme="@android:style/Theme.Material.NoActionBar" android:label="WA Delete Hook">
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data android:name="xposedminversion" android:value="93" />
         <meta-data android:name="xposeddescription" android:value="Delete for everyone after blue tick, for messages ending in #d (WhatsApp 2.26.47.82)" />
-        <meta-data android:name="xposedsharedprefs" android:value="true" />
-        <activity android:name=".SettingsActivity" android:exported="true">
+                <activity android:name=".SettingsActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

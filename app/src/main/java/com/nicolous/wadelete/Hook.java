@@ -1,7 +1,12 @@
 package com.nicolous.wadelete;
 
 import android.app.Application;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.widget.Toast;
@@ -26,7 +31,6 @@ import java.util.regex.Pattern;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XSharedPreferences;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
@@ -37,9 +41,13 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  */
 public class Hook implements IXposedHookLoadPackage {
     private static final String VERSION = "2.26.47.82";
-    private static final long MAX_DELAY_SECONDS = 3600;
+    private static final long MAX_DELAY_SECONDS = 86400;
+    private static final long GIVE_UP_MS = 48 * 3600_000L;
     private static final int ATTEMPTS = 3;
-    private final XSharedPreferences prefs = new XSharedPreferences("com.nicolous.wadelete", "settings");
+    /** Settings and pending deletes, kept inside WhatsApp's own storage. */
+    private volatile SharedPreferences prefs;
+    private volatile Object store;     // CachedMessageStore
+    private Method loadByRow;
     private volatile Context app;
     private static final int READ = 13;
     private static final int TYPE_TEXT = 0;
@@ -73,8 +81,11 @@ public class Hook implements IXposedHookLoadPackage {
                         log("OFF: made for " + VERSION + ", found " + version);
                         return;
                     }
+                    prefs = context.getSharedPreferences("wadelete", Context.MODE_PRIVATE);
                     prepare(context.getClassLoader());
                     hookReceipt(context.getClassLoader(), lp.appInfo.sourceDir);
+                    new Handler(Looper.getMainLooper()).post(() -> listen());
+                    worker.schedule(() -> restore(), 15, TimeUnit.SECONDS);
                 } catch (Throwable t) {
                     log("OFF: setup failed: " + t);
                 }
@@ -137,9 +148,110 @@ public class Hook implements IXposedHookLoadPackage {
                     for (Object item : items) inspect(item);
                 }
             });
+            try { findStore(bridge, cl); }
+            catch (Throwable t) { log("restore unavailable: " + t); }
             log("READY");
         }
     }
+
+    private void findStore(DexKitBridge bridge, ClassLoader cl) throws Exception {
+        for (MethodData data : bridge.findMethod(FindMethod.create().matcher(
+                MethodMatcher.create().addUsingString("CachedMessageStore/getMessage/rowId")))) {
+            if (!data.isMethod()) continue;
+            Method m = data.getMethodInstance(cl);
+            if (m.getParameterTypes().length != 1 || m.getParameterTypes()[0] != long.class) continue;
+            m.setAccessible(true);
+            loadByRow = m;
+            XposedBridge.hookAllConstructors(m.getDeclaringClass(), new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam p) { store = p.thisObject; }
+            });
+            return;
+        }
+        throw new NoSuchMethodException("message store");
+    }
+
+    /** The settings app talks to us here. Only apps holding our signature permission can send. */
+    private void listen() {
+        try {
+            BroadcastReceiver receiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    SharedPreferences.Editor edit = prefs.edit();
+                    if (intent.hasExtra("enabled")) {
+                        edit.putBoolean("enabled", intent.getBooleanExtra("enabled", true));
+                        edit.putString("trigger", intent.getStringExtra("trigger"));
+                        edit.putInt("delay", intent.getIntExtra("delay", 10));
+                        edit.putBoolean("toast", intent.getBooleanExtra("toast", true));
+                    }
+                    if (intent.getBooleanExtra("cancel", false))
+                        for (String key : prefs.getAll().keySet())
+                            if (key.startsWith("p:")) edit.remove(key);
+                    edit.commit();
+                    int pending = 0;
+                    for (String key : prefs.getAll().keySet()) if (key.startsWith("p:")) pending++;
+                    Bundle status = new Bundle();
+                    status.putInt("pending", pending);
+                    status.putInt("total", prefs.getInt("total", 0));
+                    status.putBoolean("restore", loadByRow != null);
+                    setResultExtras(status);
+                    setResultCode(1);
+                }
+            };
+            IntentFilter filter = new IntentFilter("com.nicolous.wadelete.CONFIG");
+            String permission = "com.nicolous.wadelete.permission.CONFIG";
+            if (android.os.Build.VERSION.SDK_INT >= 33)
+                app.registerReceiver(receiver, filter, permission, null, Context.RECEIVER_EXPORTED);
+            else app.registerReceiver(receiver, filter, permission, null);
+        } catch (Throwable t) {
+            log("settings link failed: " + t);
+        }
+    }
+
+    /** Reschedules deletes that were waiting when WhatsApp stopped. */
+    private void restore() {
+        for (java.util.Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+            if (!entry.getKey().startsWith("p:")) continue;
+            try {
+                String id = entry.getKey().substring(2);
+                String[] parts = String.valueOf(entry.getValue()).split("\\|");
+                long row = Long.parseLong(parts[0]);
+                long due = Long.parseLong(parts[1]);
+                if (System.currentTimeMillis() - due > GIVE_UP_MS) { forget(id); continue; }
+                if (!handled.add(id)) continue;
+                long wait = Math.max(0, due - System.currentTimeMillis());
+                worker.schedule(() -> resume(id, row, 1), wait, TimeUnit.MILLISECONDS);
+                log("restored pending delete");
+            } catch (Throwable t) {
+                log("restore: " + t);
+            }
+        }
+    }
+
+    private void resume(String id, long row, int attempt) {
+        try {
+            Object message = null;
+            if (store != null && loadByRow != null) message = loadByRow.invoke(store, row);
+            if (message == null) {
+                if (attempt < 10) worker.schedule(() -> resume(id, row, attempt + 1), 30, TimeUnit.SECONDS);
+                else log("FAILED: could not reload message, will retry on next start");
+                return;
+            }
+            Object key = field(message, "A0j");
+            // Never delete unless it is exactly the saved message and still a text message.
+            if (!id.equals(XposedHelpers.getObjectField(key, "A01"))
+                    || !XposedHelpers.getBooleanField(key, "A02")
+                    || (Integer) field(message, "A0i") != TYPE_TEXT) {
+                forget(id);
+                return;
+            }
+            delete(message, id, 1);
+        } catch (Throwable t) {
+            log("resume: " + t);
+        }
+    }
+
+    private void forget(String id) { prefs.edit().remove("p:" + id).apply(); }
 
     private Object field(Object message, String name) throws Exception {
         Field f = messageClass.getDeclaredField(name);
@@ -156,7 +268,6 @@ public class Hook implements IXposedHookLoadPackage {
             if ((Integer) field(message, "A0i") != TYPE_TEXT) return;
             Object text = field(message, "A0R");
             if (!(text instanceof String)) return;
-            prefs.reload();
             if (!prefs.getBoolean("enabled", true)) return;
             long delay = delayFor((String) text);
             if (delay < 0) return;
@@ -169,7 +280,9 @@ public class Hook implements IXposedHookLoadPackage {
             if (!handled.add(id)) return;
 
             log("BLUE TICK, deleting in " + delay + "s");
-            worker.schedule(() -> delete(message, 1), delay, TimeUnit.SECONDS);
+            long row = ((Number) field(message, "A0k")).longValue();
+            prefs.edit().putString("p:" + id, row + "|" + (System.currentTimeMillis() + delay * 1000)).apply();
+            worker.schedule(() -> delete(message, id, 1), delay, TimeUnit.SECONDS);
         } catch (Throwable t) {
             log("inspect: " + t);
         }
@@ -188,10 +301,14 @@ public class Hook implements IXposedHookLoadPackage {
         return Math.min(value, MAX_DELAY_SECONDS);
     }
 
-    private void retry(Object message, int attempt, String why) {
+    private void retry(Object message, String id, int attempt, String why) {
         log("FAILED (try " + attempt + "): " + why);
-        if (attempt < ATTEMPTS) worker.schedule(() -> delete(message, attempt + 1), 5, TimeUnit.SECONDS);
-        else toast("Auto-delete failed. Delete the message by hand.");
+        if (attempt < ATTEMPTS) {
+            worker.schedule(() -> delete(message, id, attempt + 1), 5, TimeUnit.SECONDS);
+        } else {
+            forget(id);
+            toast("Auto-delete failed. Delete the message by hand.");
+        }
     }
 
     private void toast(String text) {
@@ -199,21 +316,24 @@ public class Hook implements IXposedHookLoadPackage {
     }
 
     /** Same two steps as a manual "Delete for everyone". */
-    private void delete(Object message, int attempt) {
+    private void delete(Object message, String id, int attempt) {
         try {
-            prefs.reload();
-            if (!prefs.getBoolean("enabled", true)) return;  // switched off while waiting
-            if (sender == null) { retry(message, attempt, "sender not captured"); return; }
+            // Switched off or cancelled while waiting.
+            if (!prefs.getBoolean("enabled", true)) { forget(id); return; }
+            if (!prefs.contains("p:" + id)) return;
+            if ((Integer) field(message, "A0i") != TYPE_TEXT) { forget(id); return; }
+            if (sender == null) { retry(message, id, attempt, "sender not captured"); return; }
             if (builder == null) builder = XposedHelpers.newInstance(build.getDeclaringClass());
             Object revoke = build.invoke(builder, message, System.currentTimeMillis());
-            if (revoke == null) { retry(message, attempt, "nothing built"); return; }
+            if (revoke == null) { retry(message, id, attempt, "nothing built"); return; }
             if (java.lang.reflect.Modifier.isStatic(queue.getModifiers())) queue.invoke(null, sender, revoke);
             else queue.invoke(sender, revoke);
+            prefs.edit().remove("p:" + id).putInt("total", prefs.getInt("total", 0) + 1).apply();
             log("DELETE QUEUED");
             if (prefs.getBoolean("toast", true)) toast("Delete for everyone sent");
         } catch (Throwable t) {
             Throwable cause = t.getCause() != null ? t.getCause() : t;
-            retry(message, attempt, android.util.Log.getStackTraceString(cause));
+            retry(message, id, attempt, android.util.Log.getStackTraceString(cause));
         }
     }
 }
