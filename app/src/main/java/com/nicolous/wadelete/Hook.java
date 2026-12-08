@@ -35,6 +35,13 @@ public class Hook implements IXposedHookLoadPackage {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Set<Long> seen = ConcurrentHashMap.newKeySet();
     private Context app;
+    private final java.util.concurrent.atomic.AtomicInteger samples =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.Map<Runnable, Throwable> posted =
+            Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    private final ThreadLocal<Runnable> current = new ThreadLocal<>();
+    private final ThreadLocal<List<String>> frames =
+            ThreadLocal.withInitial(java.util.ArrayList::new);
 
     private static void log(String s) { XposedBridge.log("WADelete: " + s); }
 
@@ -51,6 +58,8 @@ public class Hook implements IXposedHookLoadPackage {
                 app = (Context) p.args[0];
                 try { hookReceipt(app.getClassLoader(), lp.appInfo.sourceDir); }
                 catch (Throwable t) { log("receipt hook failed: " + t); }
+                try { traceDeeper(app.getClassLoader()); }
+                catch (Throwable t) { log("deep trace failed: " + t); }
                 try { traceRevoke(); }
                 catch (Throwable t) { log("trace hook failed: " + t); }
             }
@@ -78,6 +87,7 @@ public class Hook implements IXposedHookLoadPackage {
 
     private void inspect(Object item) {
         if (item == null) return;
+        if (samples.incrementAndGet() <= 20) log("RECEIPT " + describe(item));
         try {
             boolean read = false;
             java.util.ArrayList<Long> ids = new java.util.ArrayList<>();
@@ -109,14 +119,83 @@ public class Hook implements IXposedHookLoadPackage {
         } catch (Throwable t) { log("db: " + t); }
     }
 
+    // Class names below are specific to WhatsApp 2.26.47.82.
+    private void traceDeeper(ClassLoader cl) {
+        XC_MethodHook remember = new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam p) {
+                Runnable r = null;
+                for (Object a : p.args)
+                    if (a instanceof android.os.Message) r = ((android.os.Message) a).getCallback();
+                if (r != null && r.getClass().getName().equals("X.Hg9")) posted.put(r, new Throwable());
+            }
+        };
+        XposedBridge.hookAllMethods(android.os.Handler.class, "enqueueMessage", remember);
+
+        XposedBridge.hookAllMethods(XposedHelpers.findClass("X.Hg9", cl), "run", new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam p) {
+                current.set((Runnable) p.thisObject);
+                frames.get().clear();
+            }
+            @Override
+            protected void afterHookedMethod(MethodHookParam p) { current.remove(); }
+        });
+
+        String[][] path = {{"X.13d", "A01"}, {"X.13d", "A00"}, {"X.0UD", "A0A"},
+                {"X.1Yo", "A01"}, {"X.6xK", "BMx"}, {"X.6zF", "A00"}};
+        for (String[] m : path) {
+            try {
+                XposedBridge.hookAllMethods(XposedHelpers.findClass(m[0], cl), m[1], new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam p) {
+                        if (current.get() == null || frames.get().size() >= 30) return;
+                        StringBuilder b = new StringBuilder(p.method.toString());
+                        if (p.thisObject != null) b.append("\n  this ").append(describe(p.thisObject));
+                        for (Object a : p.args) b.append("\n  arg ").append(describe(a));
+                        frames.get().add(b.toString());
+                    }
+                });
+            } catch (Throwable t) { log("skip " + m[0] + ": " + t); }
+        }
+        log("deep trace ready");
+    }
+
+    /** Class names and numbers only: no message text or phone numbers. */
+    private static String describe(Object o) {
+        if (o == null) return "null";
+        if (o instanceof Number || o instanceof Boolean) return o.toString();
+        StringBuilder b = new StringBuilder(o.getClass().getName()).append(" {");
+        for (Class<?> c = o.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Field f : c.getDeclaredFields()) {
+                if (Modifier.isStatic(f.getModifiers())) continue;
+                try {
+                    f.setAccessible(true);
+                    Object v = f.get(o);
+                    String shown = v == null ? "null"
+                            : f.getType().isPrimitive() ? v.toString() : v.getClass().getName();
+                    b.append(f.getName()).append('=').append(shown).append(' ');
+                } catch (Throwable ignored) { }
+                if (b.length() > 1500) return b.append("...}").toString();
+            }
+        }
+        return b.append('}').toString();
+    }
+
     /** Logs the call path when you delete a message for everyone by hand. */
     private void traceRevoke() {
         XposedHelpers.findAndHookMethod(SQLiteDatabase.class, "insertWithOnConflict",
                 String.class, String.class, ContentValues.class, int.class, new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam p) {
-                if ("message_revoked".equals(p.args[0]))
-                    log("REVOKE TRACE\n" + Log.getStackTraceString(new Throwable()));
+                if (!"message_revoked".equals(p.args[0])) return;
+                log("REVOKE TRACE\n" + Log.getStackTraceString(new Throwable()));
+                Runnable task = current.get();
+                if (task == null) { log("TASK unknown"); return; }
+                log("TASK " + describe(task));
+                Throwable origin = posted.get(task);
+                log(origin == null ? "QUEUED unknown" : "QUEUED FROM\n" + Log.getStackTraceString(origin));
+                for (String frame : frames.get()) log("FRAME " + frame);
             }
         });
         log("trace hook ready");
