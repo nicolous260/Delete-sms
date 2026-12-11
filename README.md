@@ -70,10 +70,6 @@ Useful lines: `READY`, `BLUE TICK`, `DELETE QUEUED`, `FAILED`, `OFF`. `DELETE QU
 
 The `X.*` names in `Hook.java` (`X.17U`, `X.FnX`, `X.13d`, `X.EFC`, and the field names on the message class) change between releases. Trace a manual delete-for-everyone to find the new ones. The receipt hook uses DexKit and may survive updates, but the delete path will not.
 
-## Other branches
-
-- `accessibility-clicker`: an earlier rootless version that drives WhatsApp's menus with an accessibility service. Untested.
-
 ## Credits
 
 Settings screen design rules from [unslop](https://github.com/heydamir/unslop) by Damir Sokolovsky, CC BY 4.0. Method lookup by [DexKit](https://github.com/LuckyPray/DexKit).
