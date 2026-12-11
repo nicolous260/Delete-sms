@@ -20,7 +20,7 @@ End a text message with a trigger and send it. When the recipient reads it, the 
 
 ## Requirements
 
-- A rooted Android phone with LSPosed or Vector
+- A rooted 64-bit ARM Android phone (arm64-v8a) with LSPosed or Vector
 - WhatsApp **2.26.47.82**, `com.whatsapp` (not Business). On any other version the module switches itself off and logs `OFF`. Turn off WhatsApp auto-updates.
 
 ## Install
@@ -46,9 +46,9 @@ Version 1.1 was confirmed working on 2.26.47.82. Versions 2.0 (restart recovery,
 
 ## Build
 
-GitHub Actions builds a debug APK on every push (`.github/workflows/build.yml`), using Java 17 and Gradle 8.9. The workflow caches one debug signing key so later builds install over earlier ones.
+GitHub Actions builds a shrunk release APK (signed with the cached debug key) on every push (`.github/workflows/build.yml`), using Java 17 and Gradle 8.9. The workflow caches one debug signing key so later builds install over earlier ones.
 
-Locally: `gradle :app:assembleDebug`
+Locally: `gradle :app:assembleRelease`
 
 ## Logs
 
