@@ -21,7 +21,7 @@ End a text message with a trigger and send it. When the recipient reads it, the 
 ## Requirements
 
 - A rooted 64-bit ARM Android phone (arm64-v8a) with LSPosed or Vector
-- WhatsApp **2.26.47.82**, `com.whatsapp` (not Business). On any other version the module switches itself off and logs `OFF`. Turn off WhatsApp auto-updates.
+- WhatsApp `com.whatsapp` (not Business). The module finds WhatsApp's delete code from its own structure at every start, so updates should keep working. Written against 2.26.47.82 and 2.26.48.78. If WhatsApp changes the flow too much, the module logs `OFF: ...` with the missing piece instead of guessing.
 
 ## Install
 
@@ -42,7 +42,7 @@ End a text message with a trigger and send it. When the recipient reads it, the 
 
 ## Status
 
-Version 1.1 was confirmed working on 2.26.47.82. Versions 2.0 (restart recovery, new settings app) and 2.1 (design polish) build successfully but have not been confirmed on a device yet.
+Version 1.1 was confirmed working on 2.26.47.82. Version 2.3 finds everything from code patterns (no fixed names) and is built for 2.26.48.78. Versions 2.0 (restart recovery, new settings app) and 2.1 (design polish) build successfully but have not been confirmed on a device yet.
 
 ## Build
 
