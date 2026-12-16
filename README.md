@@ -17,6 +17,10 @@ End a text message with a trigger and send it. When the recipient reads it, the 
 - Pending deletes are saved and resume when WhatsApp starts again. Anything overdue by more than 48 hours is dropped.
 - Failed deletes are retried three times, then you get a notice to delete by hand.
 - The **Chats** list in the app sets a mode per one-to-one chat: **Default** (trigger only), **Always** (every message you send there is deleted after the blue tick, no tag needed) or **Never** (trigger ignored). Chats appear after you send a message in them. Contact names show if you allow contacts access.
+- **History** lists the last 40 deletes (time, chat, short preview, result).
+- **Media**: photos, videos and voice notes work like any message (caption trigger, or chat set to Always). A switch also removes the media file from your phone.
+- **Groups** (off by default): deletes after the first person reads it, because WhatsApp has no single blue tick for groups.
+- Other people's replies cannot be deleted for them; WhatsApp does not allow it.
 - The **WA Delete** app sets the trigger, the default wait and notices, shows pending and deleted counts, and can cancel everything pending.
 
 ## Requirements

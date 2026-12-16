@@ -391,6 +391,8 @@ public class Hook implements IXposedHookLoadPackage {
                         edit.putString("trigger", intent.getStringExtra("trigger"));
                         edit.putInt("delay", intent.getIntExtra("delay", 10));
                         edit.putBoolean("toast", intent.getBooleanExtra("toast", true));
+                        edit.putBoolean("media", intent.getBooleanExtra("media", false));
+                        edit.putBoolean("groups", intent.getBooleanExtra("groups", false));
                     }
                     if (intent.hasExtra("chat")) {
                         String c = intent.getStringExtra("chat");
@@ -400,6 +402,7 @@ public class Hook implements IXposedHookLoadPackage {
                             else if (m.equals("auto") || m.equals("never")) edit.putString("c:" + c, m);
                         }
                     }
+                    if (intent.getBooleanExtra("clearhist", false)) edit.remove("hist");
                     if (intent.getBooleanExtra("cancel", false))
                         for (String key : prefs.getAll().keySet())
                             if (key.startsWith("p:")) edit.remove(key);
@@ -426,6 +429,9 @@ public class Hook implements IXposedHookLoadPackage {
                         out.add(n + "|" + prefs.getString("c:" + n, "") + "|" + chats.get(n)[0] + "|" + prefs.getString("v:" + n, ""));
                     }
                     status.putStringArrayList("chats", out);
+                    String h = prefs.getString("hist", "");
+                    status.putStringArrayList("hist", h.isEmpty() ? new java.util.ArrayList<>()
+                            : new java.util.ArrayList<>(java.util.Arrays.asList(h.split("\n"))));
                     setResultExtras(status);
                     setResultCode(1);
                 }
@@ -505,11 +511,7 @@ public class Hook implements IXposedHookLoadPackage {
     private final java.util.Map<String, Long> noted = new ConcurrentHashMap<>();
 
     /** Remember which chats you wrote in, so the settings app can list them. */
-    private void noteChat(String chat, Object message, String id) {
-        long now = System.currentTimeMillis();
-        Long last = noted.get(chat);
-        if (last != null && now - last < 20_000) return;
-        noted.put(chat, now);
+    private String previewOf(Object message, String id) {
         String preview = "";
         try {
             for (Field f : stringFields) {
@@ -520,6 +522,29 @@ public class Hook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) { }
         preview = preview.replace('|', ' ').replace('\n', ' ');
         if (preview.length() > 30) preview = preview.substring(0, 30) + "...";
+        return preview;
+    }
+
+    /** Last 40 results, newest first: time|chat|preview|ok. */
+    private synchronized void addHistory(Object message, String id, boolean ok) {
+        try {
+            Object key = keyOf(message);
+            String chat = key == null ? "?" : String.valueOf(jidField.get(key));
+            String line = System.currentTimeMillis() + "|" + chat + "|" + previewOf(message, id) + "|" + (ok ? "1" : "0");
+            String old = prefs.getString("hist", "");
+            String[] rows = old.isEmpty() ? new String[0] : old.split("\n");
+            StringBuilder sb = new StringBuilder(line);
+            for (int i = 0; i < Math.min(rows.length, 39); i++) sb.append('\n').append(rows[i]);
+            prefs.edit().putString("hist", sb.toString()).apply();
+        } catch (Throwable t) { log("history: " + t); }
+    }
+
+    private void noteChat(String chat, Object message, String id) {
+        long now = System.currentTimeMillis();
+        Long last = noted.get(chat);
+        if (last != null && now - last < 20_000) return;
+        noted.put(chat, now);
+        String preview = previewOf(message, id);
         prefs.edit().putLong("s:" + chat, now).putString("v:" + chat, preview).apply();
     }
 
@@ -535,7 +560,9 @@ public class Hook implements IXposedHookLoadPackage {
             if (key == null) return;
             if (!fromMeField.getBoolean(key)) return;  // only your own
             String chat = String.valueOf(jidField.get(key));
-            if (chat.endsWith("@g.us") || chat.endsWith("@broadcast") || chat.endsWith("@newsletter")) return;
+            if (chat.endsWith("@broadcast") || chat.endsWith("@newsletter")) return;
+            if (chat.endsWith("@g.us") && !prefs.getBoolean("groups", false)
+                    && !prefs.getString("c:" + chat, "").equals("auto")) return;
             noteChat(chat, message, (String) idField.get(key));
             if (!prefs.getBoolean("enabled", true)) return;
             String mode = prefs.getString("c:" + chat, "");
@@ -606,6 +633,7 @@ public class Hook implements IXposedHookLoadPackage {
             worker.schedule(() -> delete(message, id, attempt + 1), 5, TimeUnit.SECONDS);
         } else {
             forget(id);
+            addHistory(message, id, false);
             toast("Auto-delete failed. Delete the message by hand.");
         }
     }
@@ -625,10 +653,11 @@ public class Hook implements IXposedHookLoadPackage {
             if (findBuilder() != null) revoke = build.invoke(builder, message, System.currentTimeMillis());
             else revoke = buildDirect(message);
             if (revoke == null) { retry(message, id, attempt, "nothing built"); return; }
-            if (queue.getParameterTypes().length == 2) queue.invoke(sender, revoke, false);
+            if (queue.getParameterTypes().length == 2) queue.invoke(sender, revoke, prefs.getBoolean("media", false));
             else queue.invoke(sender, revoke);
             prefs.edit().remove("p:" + id).putInt("total", prefs.getInt("total", 0) + 1).apply();
             log("DELETE QUEUED");
+            addHistory(message, id, true);
             if (prefs.getBoolean("toast", true)) toast("Delete for everyone sent");
         } catch (Throwable t) {
             Throwable cause = t.getCause() != null ? t.getCause() : t;

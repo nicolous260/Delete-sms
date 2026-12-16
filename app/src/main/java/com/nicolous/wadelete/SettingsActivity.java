@@ -42,7 +42,8 @@ public class SettingsActivity extends Activity {
     private static final String[] PRESET_NAMES = {"10s", "30s", "5m", "1h"};
 
     private SharedPreferences prefs;
-    private Switch enabled, toast;
+    private Switch enabled, toast, media, groups;
+    private LinearLayout historyList;
     private EditText trigger, delay;
     private TextView status, pending, total, delayLabel;
     private LinearLayout chatList;
@@ -80,6 +81,8 @@ public class SettingsActivity extends Activity {
         LinearLayout main = card(root);
         enabled = toggle(main, "Auto-delete", prefs.getBoolean("enabled", true));
         toast = toggle(main, "Notify after delete", prefs.getBoolean("toast", true));
+        media = toggle(main, "Also remove media file from this phone", prefs.getBoolean("media", false));
+        groups = toggle(main, "Include groups (deletes after the first person reads)", prefs.getBoolean("groups", false));
 
         LinearLayout rules = card(root);
         rules.addView(text("Trigger", 14, MUTED, false));
@@ -121,6 +124,14 @@ public class SettingsActivity extends Activity {
         chatList = column();
         chatsCard.addView(chatList);
 
+        LinearLayout historyCard = card(root);
+        historyCard.addView(text("History", 16, TEXT, true));
+        historyCard.addView(text("Last 40 deletes. Message text is kept only as a short preview on this phone.", 14, MUTED, false));
+        historyList = column();
+        historyCard.addView(historyList);
+        historyCard.addView(button("Clear history", FIELD, SECONDARY,
+                v -> send(new Intent().putExtra("clearhist", true), "History cleared")));
+
         LinearLayout help = card(root);
         help.addView(text("Per message", 16, TEXT, true));
         help.addView(text("#d  default wait\n#d30  30 seconds\n#d5m  5 minutes\n#d1h  1 hour, up to 24 hours\n\nIn a chat set to Always, no tag is needed.", 14, MUTED, false));
@@ -154,7 +165,9 @@ public class SettingsActivity extends Activity {
                 .putExtra("enabled", enabled.isChecked())
                 .putExtra("trigger", word)
                 .putExtra("delay", seconds)
-                .putExtra("toast", toast.isChecked()), "Saved");
+                .putExtra("toast", toast.isChecked())
+                .putExtra("media", media.isChecked())
+                .putExtra("groups", groups.isChecked()), "Saved");
     }
 
     /** Sends to the hook inside WhatsApp and shows what it answers. */
@@ -181,6 +194,7 @@ public class SettingsActivity extends Activity {
                 pending.setText(String.valueOf(reply.getInt("pending")));
                 total.setText(String.valueOf(reply.getInt("total")));
                 renderChats(reply.getStringArrayList("chats"));
+                renderHistory(reply.getStringArrayList("hist"));
                 if (done != null) Toast.makeText(context, done, Toast.LENGTH_SHORT).show();
             }
         }, null, 0, null, null);
@@ -213,7 +227,7 @@ public class SettingsActivity extends Activity {
             String digits = chat.contains("@") ? chat.substring(0, chat.indexOf('@')) : chat;
             boolean phone = chat.endsWith("@s.whatsapp.net");
             String name = phone ? nameFor(digits) : null;
-            String label = name != null ? name : phone ? "+" + digits
+            String label = chat.endsWith("@g.us") ? "Group" : name != null ? name : phone ? "+" + digits
                     : "Chat ending " + digits.substring(Math.max(0, digits.length() - 4));
             String preview = part.length > 3 ? part[3] : "";
             String when = "";
@@ -243,6 +257,39 @@ public class SettingsActivity extends Activity {
             row.addView(chip);
             chatList.addView(row);
         }
+    }
+
+    private void renderHistory(ArrayList<String> rows) {
+        historyList.removeAllViews();
+        if (rows == null || rows.isEmpty()) {
+            TextView none = text("Nothing deleted yet", 14, MUTED, false);
+            none.setPadding(0, dp(12), 0, 0);
+            historyList.addView(none);
+            return;
+        }
+        java.text.DateFormat fmt = new java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.getDefault());
+        for (String row : rows) {
+            String[] p = row.split("\\|", -1);
+            if (p.length < 4) continue;
+            String chat = p[1];
+            String digits = chat.contains("@") ? chat.substring(0, chat.indexOf('@')) : chat;
+            String who = chat.endsWith("@g.us") ? "Group"
+                    : chat.endsWith("@s.whatsapp.net") ? orNumber(digits)
+                    : "Chat ending " + digits.substring(Math.max(0, digits.length() - 4));
+            boolean ok = p[3].equals("1");
+            String when;
+            try { when = fmt.format(new java.util.Date(Long.parseLong(p[0]))); } catch (Exception e) { when = ""; }
+            LinearLayout line = column();
+            line.setPadding(0, dp(8), 0, dp(8));
+            line.addView(text(who + "  " + (ok ? "deleted" : "failed"), 16, ok ? TEXT : WARN, false));
+            line.addView(text(when + (p[2].isEmpty() ? "" : "  " + p[2]), 12, MUTED, false));
+            historyList.addView(line);
+        }
+    }
+
+    private String orNumber(String digits) {
+        String name = nameFor(digits);
+        return name != null ? name : "+" + digits;
     }
 
     private String nameFor(String number) {
