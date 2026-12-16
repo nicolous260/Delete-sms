@@ -61,6 +61,47 @@ public class Hook implements IXposedHookLoadPackage {
     private Method queue;             // (revoke message[, boolean]) -> void
     private Field keyField, idField, fromMeField, jidField;
     private volatile Field rowField;
+
+    /** Same two steps the builder does (new revoke message with a fresh key), without needing its instance. */
+    private Object buildDirect(Object message) throws Exception {
+        Class<?> revokeClass = build.getReturnType();
+        Object key = keyOf(message);
+        Object jid = jidField.get(key);
+        Class<?> keyClass = keyField.getType();
+        Object newKey = null;
+        for (java.lang.reflect.Constructor<?> c : keyClass.getDeclaredConstructors()) {
+            Class<?>[] t = c.getParameterTypes();
+            if (t.length == 3 && t[0].isInstance(jid) && t[1] == String.class && t[2] == boolean.class) {
+                c.setAccessible(true);
+                String newId = ("3EB0" + java.util.UUID.randomUUID().toString().replace("-", "")
+                        .substring(0, 18)).toUpperCase();
+                newKey = c.newInstance(jid, newId, true);
+                break;
+            }
+        }
+        if (newKey == null) throw new NoSuchMethodException("key constructor");
+        Object revoke = null;
+        for (java.lang.reflect.Constructor<?> c : revokeClass.getDeclaredConstructors()) {
+            Class<?>[] t = c.getParameterTypes();
+            if (t.length == 3 && t[0] == messageClass && t[1] == keyClass && t[2] == long.class) {
+                c.setAccessible(true);
+                revoke = c.newInstance(message, newKey, System.currentTimeMillis());
+                break;
+            }
+        }
+        if (revoke == null) throw new NoSuchMethodException("revoke constructor");
+        for (Method m : build.getDeclaringClass().getDeclaredMethods()) {
+            Class<?>[] t = m.getParameterTypes();
+            if (Modifier.isStatic(m.getModifiers()) && m.getReturnType() == void.class && t.length == 2
+                    && t[0] == messageClass && t[1].isAssignableFrom(revokeClass)) {
+                m.setAccessible(true);
+                m.invoke(null, message, revoke);
+                break;
+            }
+        }
+        log("built revoke directly");
+        return revoke;
+    }
     private final Set<Class<?>> ownerClasses = new java.util.LinkedHashSet<>();
     private final List<Object> owners = Collections.synchronizedList(new java.util.ArrayList<>());
 
@@ -529,8 +570,9 @@ public class Hook implements IXposedHookLoadPackage {
             if (!prefs.getBoolean("enabled", true)) { forget(id); return; }
             if (!prefs.contains("p:" + id)) return;
             if (sender == null) { retry(message, id, attempt, "sender not captured"); return; }
-            if (findBuilder() == null) { retry(message, id, attempt, "builder not found in " + owners.size() + " owners"); return; }
-            Object revoke = build.invoke(builder, message, System.currentTimeMillis());
+            Object revoke;
+            if (findBuilder() != null) revoke = build.invoke(builder, message, System.currentTimeMillis());
+            else revoke = buildDirect(message);
             if (revoke == null) { retry(message, id, attempt, "nothing built"); return; }
             if (queue.getParameterTypes().length == 2) queue.invoke(sender, revoke, false);
             else queue.invoke(sender, revoke);
