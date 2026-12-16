@@ -61,6 +61,36 @@ public class Hook implements IXposedHookLoadPackage {
     private Method queue;             // (revoke message[, boolean]) -> void
     private Field keyField, idField, fromMeField, jidField;
     private volatile Field rowField;
+    private final Set<Class<?>> ownerClasses = new java.util.LinkedHashSet<>();
+    private final List<Object> owners = Collections.synchronizedList(new java.util.ArrayList<>());
+
+    /** The builder is created lazily by WhatsApp. Ask the objects that own it (they hold it in a provider). */
+    private Object findBuilder() {
+        if (builder != null) return builder;
+        List<Object> copy;
+        synchronized (owners) { copy = new java.util.ArrayList<>(owners); }
+        for (Object owner : copy) {
+            for (Class<?> c = owner.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+                for (Field f : c.getDeclaredFields()) {
+                    try {
+                        if (Modifier.isStatic(f.getModifiers()) || f.getType().isPrimitive()) continue;
+                        f.setAccessible(true);
+                        Object v = f.get(owner);
+                        if (v == null) continue;
+                        if (build.getDeclaringClass().isInstance(v)) return builder = v;
+                        Method get = null;
+                        for (Method m : v.getClass().getMethods())
+                            if (m.getName().equals("get") && m.getParameterTypes().length == 0
+                                    && m.getReturnType() == Object.class) get = m;
+                        if (get == null) continue;
+                        Object got = get.invoke(v);
+                        if (got != null && build.getDeclaringClass().isInstance(got)) return builder = got;
+                    } catch (Throwable ignored) { }
+                }
+            }
+        }
+        return null;
+    }
     private final List<Field[]> keyCands = new java.util.ArrayList<>();
 
     /** The key field is the first candidate that really holds a key on this message. */
@@ -182,6 +212,12 @@ public class Hook implements IXposedHookLoadPackage {
             break;
         }
         if (builderMethod == null) return false;
+        for (Method m : counts.keySet()) {
+            String n = m.getDeclaringClass().getName();
+            if (n.startsWith("java.") || n.startsWith("android.") || n.startsWith("kotlin.")
+                    || n.startsWith("androidx.") || n.startsWith("dalvik.")) continue;
+            ownerClasses.add(m.getDeclaringClass());
+        }
         Class<?> msg = builderMethod.getParameterTypes()[0];
         Class<?> revoke = builderMethod.getReturnType();
         Method best = null;
@@ -248,6 +284,16 @@ public class Hook implements IXposedHookLoadPackage {
             @Override
             protected void afterHookedMethod(MethodHookParam p) { if (p.thisObject != null) builder = p.thisObject; }
         };
+        XC_MethodHook ownerHook = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam p) {
+                if (p.thisObject != null && owners.size() < 200) owners.add(p.thisObject);
+            }
+        };
+        for (Class<?> c : ownerClasses) {
+            try { XposedBridge.hookAllConstructors(c, ownerHook); } catch (Throwable ignored) { }
+        }
+        log("owners watched: " + ownerClasses.size());
         XposedBridge.hookAllConstructors(queue.getDeclaringClass(), senderHook);
         XposedBridge.hookAllConstructors(build.getDeclaringClass(), builderHook);
         // Sending any message uses these, so the instances are known before the first blue tick.
@@ -483,7 +529,7 @@ public class Hook implements IXposedHookLoadPackage {
             if (!prefs.getBoolean("enabled", true)) { forget(id); return; }
             if (!prefs.contains("p:" + id)) return;
             if (sender == null) { retry(message, id, attempt, "sender not captured"); return; }
-            if (builder == null) { retry(message, id, attempt, "builder not captured"); return; }
+            if (findBuilder() == null) { retry(message, id, attempt, "builder not found in " + owners.size() + " owners"); return; }
             Object revoke = build.invoke(builder, message, System.currentTimeMillis());
             if (revoke == null) { retry(message, id, attempt, "nothing built"); return; }
             if (queue.getParameterTypes().length == 2) queue.invoke(sender, revoke, false);
