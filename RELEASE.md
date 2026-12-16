@@ -1,6 +1,6 @@
 LSPosed module that deletes your own WhatsApp messages for everyone after the blue tick.
 
-**v2.3: survives WhatsApp updates.** It finds WhatsApp's delete code by what the code does, so a new WhatsApp version no longer needs a new module. Built against 2.26.48.78, where v2.2 had stopped working.
+**v2.4: fixes the crash on blue tick seen in v2.3 (wrong message key field picked).** v2.3 introduced: survives WhatsApp updates. It finds WhatsApp's delete code by what the code does, so a new WhatsApp version no longer needs a new module. Built against 2.26.48.78, where v2.2 had stopped working.
 
 - End a message with `#d` (default wait), `#d30` (30 seconds), `#d5m` (5 minutes) or `#d1h` (1 hour).
 - Deletes survive a WhatsApp restart.

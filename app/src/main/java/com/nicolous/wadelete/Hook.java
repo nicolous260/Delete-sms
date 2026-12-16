@@ -61,6 +61,22 @@ public class Hook implements IXposedHookLoadPackage {
     private Method queue;             // (revoke message[, boolean]) -> void
     private Field keyField, idField, fromMeField, jidField;
     private volatile Field rowField;
+    private final List<Field[]> keyCands = new java.util.ArrayList<>();
+
+    /** The key field is the first candidate that really holds a key on this message. */
+    private Object keyOf(Object message) throws Exception {
+        Field[] known = keyShape;
+        if (known != null) { Object k = known[0].get(message); if (k != null) return k; }
+        for (Field[] c : keyCands) {
+            Object k = c[0].get(message);
+            if (k == null || c[1].get(k) == null) continue;
+            keyShape = c;
+            keyField = c[0]; idField = c[1]; fromMeField = c[2]; jidField = c[3];
+            return k;
+        }
+        return null;
+    }
+    private volatile Field[] keyShape;
     private List<Field> stringFields = new java.util.ArrayList<>();
     private List<Field> longFields = new java.util.ArrayList<>();
     private final java.util.Map<Class<?>, Field[]> itemFields = new ConcurrentHashMap<>();
@@ -197,22 +213,25 @@ public class Hook implements IXposedHookLoadPackage {
             Class<?> t = f.getType();
             if (t == String.class) stringFields.add(f);
             else if (t == long.class) longFields.add(f);
-            else if (keyField == null && !t.isPrimitive()) {
+            else if (!t.isPrimitive()) {
                 Field id = null, from = null, jid = null;
-                int strings = 0, bools = 0;
+                int strings = 0, bools = 0, all = 0;
                 for (Field k : t.getDeclaredFields()) {
                     if (Modifier.isStatic(k.getModifiers())) continue;
                     k.setAccessible(true);
+                    all++;
                     if (k.getType() == String.class) { strings++; id = k; }
                     else if (k.getType() == boolean.class) { bools++; from = k; }
                     else if (!k.getType().isPrimitive()) jid = k;
                 }
-                if (strings == 1 && bools == 1 && jid != null) {
-                    keyField = f; idField = id; fromMeField = from; jidField = jid;
-                }
+                if (strings == 1 && bools == 1 && jid != null && all == 3)
+                    keyCands.add(new Field[]{f, id, from, jid});
             }
         }
-        if (keyField == null) throw new NoSuchFieldException("message key");
+        if (keyCands.isEmpty()) throw new NoSuchFieldException("message key");
+        log("key candidates: " + keyCands.size());
+        if (false) {
+        }
     }
 
     /** Remember the objects WhatsApp itself creates and uses. */
@@ -344,7 +363,8 @@ public class Hook implements IXposedHookLoadPackage {
                 else log("FAILED: could not reload message, will retry on next start");
                 return;
             }
-            Object key = keyField.get(message);
+            Object key = keyOf(message);
+            if (key == null) { forget(id); return; }
             // Never delete unless it is exactly the saved message and it is yours.
             if (!id.equals(idField.get(key)) || !fromMeField.getBoolean(key)) {
                 forget(id);
@@ -380,7 +400,8 @@ public class Hook implements IXposedHookLoadPackage {
             if (message == null || !messageClass.isInstance(message)) return;
             if (!prefs.getBoolean("enabled", true)) return;
 
-            Object key = keyField.get(message);
+            Object key = keyOf(message);
+            if (key == null) return;
             if (!fromMeField.getBoolean(key)) return;  // only your own
             long delay = -1;
             for (Field f : stringFields) {
@@ -407,7 +428,7 @@ public class Hook implements IXposedHookLoadPackage {
             else prefs.edit().putString("p:" + id, "0|" + (System.currentTimeMillis() + delay * 1000)).apply();
             worker.schedule(() -> delete(message, id, 1), delay, TimeUnit.SECONDS);
         } catch (Throwable t) {
-            log("inspect: " + t);
+            log("inspect: " + t + " at " + (t.getStackTrace().length > 0 ? t.getStackTrace()[0] : ""));
         }
     }
     private final Set<String> seen = ConcurrentHashMap.newKeySet();
@@ -422,7 +443,7 @@ public class Hook implements IXposedHookLoadPackage {
                 long v = f.getLong(message);
                 if (v <= 0) continue;
                 Object back = loadRow(v, false);
-                if (back != null && id.equals(idField.get(keyField.get(back)))) { rowField = f; return v; }
+                if (back != null && id.equals(idField.get(keyOf(back)))) { rowField = f; return v; }
             }
         } catch (Throwable t) { log("row: " + t); }
         return 0;
