@@ -423,7 +423,7 @@ public class Hook implements IXposedHookLoadPackage {
                     java.util.ArrayList<String> out = new java.util.ArrayList<>();
                     for (String n : names) {
                         if (out.size() >= 60) break;
-                        out.add(n + "|" + prefs.getString("c:" + n, "") + "|" + chats.get(n)[0]);
+                        out.add(n + "|" + prefs.getString("c:" + n, "") + "|" + chats.get(n)[0] + "|" + prefs.getString("v:" + n, ""));
                     }
                     status.putStringArrayList("chats", out);
                     setResultExtras(status);
@@ -505,12 +505,22 @@ public class Hook implements IXposedHookLoadPackage {
     private final java.util.Map<String, Long> noted = new ConcurrentHashMap<>();
 
     /** Remember which chats you wrote in, so the settings app can list them. */
-    private void noteChat(String chat) {
+    private void noteChat(String chat, Object message, String id) {
         long now = System.currentTimeMillis();
         Long last = noted.get(chat);
-        if (last != null && now - last < 60_000) return;
+        if (last != null && now - last < 20_000) return;
         noted.put(chat, now);
-        prefs.edit().putLong("s:" + chat, now).apply();
+        String preview = "";
+        try {
+            for (Field f : stringFields) {
+                Object v = f.get(message);
+                if (v instanceof String && !v.equals(id) && ((String) v).length() > preview.length()
+                        && ((String) v).length() < 500) preview = (String) v;
+            }
+        } catch (Throwable ignored) { }
+        preview = preview.replace('|', ' ').replace('\n', ' ');
+        if (preview.length() > 30) preview = preview.substring(0, 30) + "...";
+        prefs.edit().putLong("s:" + chat, now).putString("v:" + chat, preview).apply();
     }
 
     private void inspect(Object item) {
@@ -526,7 +536,7 @@ public class Hook implements IXposedHookLoadPackage {
             if (!fromMeField.getBoolean(key)) return;  // only your own
             String chat = String.valueOf(jidField.get(key));
             if (chat.endsWith("@g.us") || chat.endsWith("@broadcast") || chat.endsWith("@newsletter")) return;
-            noteChat(chat);
+            noteChat(chat, message, (String) idField.get(key));
             if (!prefs.getBoolean("enabled", true)) return;
             String mode = prefs.getString("c:" + chat, "");
             if (mode.equals("never")) return;

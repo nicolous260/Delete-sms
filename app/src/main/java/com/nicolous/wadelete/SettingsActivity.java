@@ -213,14 +213,22 @@ public class SettingsActivity extends Activity {
             String digits = chat.contains("@") ? chat.substring(0, chat.indexOf('@')) : chat;
             boolean phone = chat.endsWith("@s.whatsapp.net");
             String name = phone ? nameFor(digits) : null;
-            String label = name != null ? name : phone ? "+" + digits : "Contact " + digits;
+            String label = name != null ? name : phone ? "+" + digits
+                    : "Chat ending " + digits.substring(Math.max(0, digits.length() - 4));
+            String preview = part.length > 3 ? part[3] : "";
+            String when = "";
+            try {
+                long ago = (System.currentTimeMillis() - Long.parseLong(part[2])) / 60000;
+                when = ago < 1 ? "now" : ago < 60 ? ago + "m ago" : ago < 1440 ? ago / 60 + "h ago" : ago / 1440 + "d ago";
+            } catch (Exception ignored) { }
+            String detail = (when.isEmpty() ? "" : "Last sent " + when) + (preview.isEmpty() ? "" : ": " + preview);
 
             LinearLayout row = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(0, dp(8), 0, dp(8));
             LinearLayout who = column();
             who.addView(text(label, 16, TEXT, false));
-            if (name != null) who.addView(text("+" + digits, 12, MUTED, false));
+            if (!detail.isEmpty()) who.addView(text(detail, 12, MUTED, false));
             row.addView(who, new LinearLayout.LayoutParams(0, -2, 1));
 
             int index = 0;
