@@ -392,6 +392,14 @@ public class Hook implements IXposedHookLoadPackage {
                         edit.putInt("delay", intent.getIntExtra("delay", 10));
                         edit.putBoolean("toast", intent.getBooleanExtra("toast", true));
                     }
+                    if (intent.hasExtra("chat")) {
+                        String c = intent.getStringExtra("chat");
+                        String m = intent.getStringExtra("mode");
+                        if (c != null && c.length() < 100) {
+                            if (m == null || m.isEmpty()) edit.remove("c:" + c);
+                            else if (m.equals("auto") || m.equals("never")) edit.putString("c:" + c, m);
+                        }
+                    }
                     if (intent.getBooleanExtra("cancel", false))
                         for (String key : prefs.getAll().keySet())
                             if (key.startsWith("p:")) edit.remove(key);
@@ -403,6 +411,21 @@ public class Hook implements IXposedHookLoadPackage {
                     status.putInt("total", prefs.getInt("total", 0));
                     status.putBoolean("restore", loadByRow != null);
                     status.putBoolean("ready", ready);
+                    java.util.Map<String, long[]> chats = new java.util.HashMap<>();
+                    for (java.util.Map.Entry<String, ?> e : prefs.getAll().entrySet()) {
+                        String k = e.getKey();
+                        if (k.startsWith("s:") && e.getValue() instanceof Long)
+                            chats.computeIfAbsent(k.substring(2), x -> new long[1])[0] = (Long) e.getValue();
+                        else if (k.startsWith("c:")) chats.computeIfAbsent(k.substring(2), x -> new long[1]);
+                    }
+                    List<String> names = new java.util.ArrayList<>(chats.keySet());
+                    Collections.sort(names, (x, y) -> Long.compare(chats.get(y)[0], chats.get(x)[0]));
+                    java.util.ArrayList<String> out = new java.util.ArrayList<>();
+                    for (String n : names) {
+                        if (out.size() >= 60) break;
+                        out.add(n + "|" + prefs.getString("c:" + n, "") + "|" + chats.get(n)[0]);
+                    }
+                    status.putStringArrayList("chats", out);
                     setResultExtras(status);
                     setResultCode(1);
                 }
@@ -479,23 +502,45 @@ public class Hook implements IXposedHookLoadPackage {
         });
     }
 
+    private final java.util.Map<String, Long> noted = new ConcurrentHashMap<>();
+
+    /** Remember which chats you wrote in, so the settings app can list them. */
+    private void noteChat(String chat) {
+        long now = System.currentTimeMillis();
+        Long last = noted.get(chat);
+        if (last != null && now - last < 60_000) return;
+        noted.put(chat, now);
+        prefs.edit().putLong("s:" + chat, now).apply();
+    }
+
     private void inspect(Object item) {
         try {
             Field[] shape = shapeOf(item.getClass());
             if (shape[0] == null || shape[1] == null) return;
             Object message = shape[1].get(item);
             if (message == null || !messageClass.isInstance(message)) return;
-            if (!prefs.getBoolean("enabled", true)) return;
+            if (build.getReturnType().isInstance(message)) return;  // a delete notice, never delete those
 
             Object key = keyOf(message);
             if (key == null) return;
             if (!fromMeField.getBoolean(key)) return;  // only your own
+            String chat = String.valueOf(jidField.get(key));
+            if (chat.endsWith("@g.us") || chat.endsWith("@broadcast") || chat.endsWith("@newsletter")) return;
+            noteChat(chat);
+            if (!prefs.getBoolean("enabled", true)) return;
+            String mode = prefs.getString("c:" + chat, "");
+            if (mode.equals("never")) return;
+
             long delay = -1;
-            for (Field f : stringFields) {
-                Object v = f.get(message);
-                if (!(v instanceof String)) continue;
-                long d = delayFor((String) v);
-                if (d >= 0) { delay = d; break; }
+            if (mode.equals("auto")) {
+                delay = Math.max(0, Math.min(prefs.getInt("delay", 10), MAX_DELAY_SECONDS));
+            } else {
+                for (Field f : stringFields) {
+                    Object v = f.get(message);
+                    if (!(v instanceof String)) continue;
+                    long d = delayFor((String) v);
+                    if (d >= 0) { delay = d; break; }
+                }
             }
             if (delay < 0) return;
             int status = shape[0].getInt(item);
@@ -504,15 +549,11 @@ public class Hook implements IXposedHookLoadPackage {
                 if (seen.add(id + ":" + status)) log("status " + status + " (waiting for " + READ + ")");
                 return;
             }
-            String chat = String.valueOf(jidField.get(key));
-            if (chat.endsWith("@g.us") || chat.endsWith("@broadcast") || chat.endsWith("@newsletter")) return;
             if (!handled.add(id)) return;
 
-            log("BLUE TICK, deleting in " + delay + "s");
+            log("BLUE TICK" + (mode.equals("auto") ? " (chat auto)" : "") + ", deleting in " + delay + "s");
             long row = rowOf(message, id);
-            if (row > 0)
-                prefs.edit().putString("p:" + id, row + "|" + (System.currentTimeMillis() + delay * 1000)).apply();
-            else prefs.edit().putString("p:" + id, "0|" + (System.currentTimeMillis() + delay * 1000)).apply();
+            prefs.edit().putString("p:" + id, row + "|" + (System.currentTimeMillis() + delay * 1000)).apply();
             worker.schedule(() -> delete(message, id, 1), delay, TimeUnit.SECONDS);
         } catch (Throwable t) {
             log("inspect: " + t + " at " + (t.getStackTrace().length > 0 ? t.getStackTrace()[0] : ""));

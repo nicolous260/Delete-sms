@@ -10,7 +10,11 @@ import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.database.Cursor;
+import android.net.Uri;
 import android.os.Bundle;
+import android.provider.ContactsContract;
+import java.util.ArrayList;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -41,6 +45,7 @@ public class SettingsActivity extends Activity {
     private Switch enabled, toast;
     private EditText trigger, delay;
     private TextView status, pending, total, delayLabel;
+    private LinearLayout chatList;
     private final TextView[] chips = new TextView[PRESETS.length];
 
     @Override
@@ -110,9 +115,15 @@ public class SettingsActivity extends Activity {
         root.addView(button("Cancel pending", CARD, WARN,
                 v -> send(new Intent().putExtra("cancel", true), "Pending deletes cancelled")));
 
+        LinearLayout chatsCard = card(root);
+        chatsCard.addView(text("Chats", 16, TEXT, true));
+        chatsCard.addView(text("Default uses the trigger. Always deletes every message you send there after the blue tick. Never ignores the trigger.", 14, MUTED, false));
+        chatList = column();
+        chatsCard.addView(chatList);
+
         LinearLayout help = card(root);
         help.addView(text("Per message", 16, TEXT, true));
-        help.addView(text("#d  default wait\n#d30  30 seconds\n#d5m  5 minutes\n#d1h  1 hour, up to 24 hours", 14, MUTED, false));
+        help.addView(text("#d  default wait\n#d30  30 seconds\n#d5m  5 minutes\n#d1h  1 hour, up to 24 hours\n\nIn a chat set to Always, no tag is needed.", 14, MUTED, false));
 
         setContentView(scroll);
     }
@@ -169,9 +180,77 @@ public class SettingsActivity extends Activity {
                 tick(TICK);
                 pending.setText(String.valueOf(reply.getInt("pending")));
                 total.setText(String.valueOf(reply.getInt("total")));
+                renderChats(reply.getStringArrayList("chats"));
                 if (done != null) Toast.makeText(context, done, Toast.LENGTH_SHORT).show();
             }
         }, null, 0, null, null);
+    }
+
+    private static final String[] MODES = {"", "auto", "never"};
+    private static final String[] MODE_NAMES = {"Default", "Always", "Never"};
+
+    private void renderChats(ArrayList<String> chats) {
+        chatList.removeAllViews();
+        if (checkSelfPermission(android.Manifest.permission.READ_CONTACTS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            TextView names = text("Show contact names", 14, TICK, true);
+            names.setPadding(0, dp(12), 0, dp(4));
+            names.setOnClickListener(v -> requestPermissions(
+                    new String[]{android.Manifest.permission.READ_CONTACTS}, 1));
+            chatList.addView(names);
+        }
+        if (chats == null || chats.isEmpty()) {
+            TextView none = text("Chats appear here after you send a message", 14, MUTED, false);
+            none.setPadding(0, dp(12), 0, 0);
+            chatList.addView(none);
+            return;
+        }
+        for (String entry : chats) {
+            String[] part = entry.split("\\|", -1);
+            if (part.length < 2) continue;
+            final String chat = part[0];
+            String mode = part[1];
+            String digits = chat.contains("@") ? chat.substring(0, chat.indexOf('@')) : chat;
+            boolean phone = chat.endsWith("@s.whatsapp.net");
+            String name = phone ? nameFor(digits) : null;
+            String label = name != null ? name : phone ? "+" + digits : "Contact " + digits;
+
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(8), 0, dp(8));
+            LinearLayout who = column();
+            who.addView(text(label, 16, TEXT, false));
+            if (name != null) who.addView(text("+" + digits, 12, MUTED, false));
+            row.addView(who, new LinearLayout.LayoutParams(0, -2, 1));
+
+            int index = 0;
+            for (int i = 0; i < MODES.length; i++) if (MODES[i].equals(mode)) index = i;
+            final int next = (index + 1) % MODES.length;
+            TextView chip = text(MODE_NAMES[index], 14, index == 0 ? SECONDARY : index == 1 ? WARN : TEXT, true);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(16), dp(10), dp(16), dp(10));
+            chip.setBackground(pressable(shape(index == 0 ? FIELD : SELECTED, 8)));
+            chip.setFocusable(true);
+            chip.setOnClickListener(v -> send(new Intent().putExtra("chat", chat).putExtra("mode", MODES[next]), null));
+            row.addView(chip);
+            chatList.addView(row);
+        }
+    }
+
+    private String nameFor(String number) {
+        if (checkSelfPermission(android.Manifest.permission.READ_CONTACTS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) return null;
+        try (Cursor c = getContentResolver().query(Uri.withAppendedPath(
+                ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode("+" + number)),
+                new String[]{ContactsContract.PhoneLookup.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) return c.getString(0);
+        } catch (Exception ignored) { }
+        return null;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        send(new Intent(), null);
     }
 
     private void mark(int seconds) {
